@@ -1,0 +1,112 @@
+name: Build patched SideStore IPA (-20970)
+
+# Manual-only build of standalone SideStore.ipa with SideSign pinned to
+# 963bb456041407535948aed989185cce8c129073 (SideSign PR #15).
+# No secrets are used. Nothing is published to releases or other repos.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: patched-sidestore-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SIDESIGN_PATCH_SHA: 963bb456041407535948aed989185cce8c129073
+  SIDESIGN_BASE_SHA: 752d1ef602aa792a432ffa1e71646dc1ecf7363c
+
+jobs:
+  build:
+    name: Build SideStore IPA (SideSign 963bb45)
+    runs-on: xcode-27          # same label as official nightly/alpha/stable workflows
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify pinned SideSign revision
+        run: |
+          set -euo pipefail
+          ACTUAL="$(git -C Dependencies/SideSign rev-parse HEAD)"
+          echo "SideSign HEAD: $ACTUAL"
+          if [ "$ACTUAL" != "$SIDESIGN_PATCH_SHA" ]; then
+            echo "::error::Dependencies/SideSign is $ACTUAL, expected $SIDESIGN_PATCH_SHA"
+            exit 1
+          fi
+          git -C Dependencies/SideSign merge-base --is-ancestor "$SIDESIGN_BASE_SHA" HEAD
+          grep -n "X-Apple-I-Client-Bundle-Id" Dependencies/SideSign/Sources/DeveloperPortal/Authentication.swift
+          git submodule status
+
+      - run: brew install ldid xcbeautify
+
+      - name: Setup Env
+        run: |
+          BUILD_NUM="${{ github.run_number }}"
+          MARKETING_VERSION=$(python3 scripts/ci/workflow.py get-marketing-version)
+          SHORT_COMMIT=$(python3 scripts/ci/workflow.py commit-id)
+          NORMALIZED_VERSION=$(python3 scripts/ci/workflow.py compute-normalized \
+              "$MARKETING_VERSION" "$BUILD_NUM" "$SHORT_COMMIT")-sidesign963bb45
+          python3 scripts/ci/workflow.py set-marketing-version "$NORMALIZED_VERSION"
+          echo "SHORT_COMMIT=$SHORT_COMMIT" | tee -a $GITHUB_ENV
+          echo "MARKETING_VERSION=$NORMALIZED_VERSION" | tee -a $GITHUB_ENV
+
+      - name: Setup Xcode
+        uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: "27.2"
+
+      - name: Build
+        run: |
+          mkdir -p build/logs
+          set -o pipefail
+          NSUnbufferedIO=YES make -B build 2>&1 | tee -a build/logs/build.log | xcbeautify --renderer github-actions
+          make fakesign 2>&1 | tee -a build/logs/build.log
+          make ipa 2>&1 | tee -a build/logs/build.log
+
+      - name: Verify IPA
+        run: |
+          set -euo pipefail
+          ls -lh SideStore.ipa
+          unzip -l SideStore.ipa | tee build/logs/ipa-contents.txt
+          rm -rf /tmp/ipacheck && mkdir -p /tmp/ipacheck
+          unzip -q SideStore.ipa -d /tmp/ipacheck
+          APP=/tmp/ipacheck/Payload/SideStore.app
+          test -d "$APP"
+          ls /tmp/ipacheck/Payload
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          codesign -d --entitlements :- "$APP" 2>/dev/null | tee build/logs/entitlements.plist || true
+          # Confirm the patched header names are compiled into the binary
+          if grep -a -q "X-Apple-I-Client-Bundle-Id" "$APP/SideStore" && grep -a -q "X-Apple-Client-App-Name" "$APP/SideStore"; then
+            echo "Patched header names found in SideStore binary"
+          else
+            echo "::error::Patched header names not found in SideStore binary"
+            exit 1
+          fi
+          shasum -a 256 SideStore.ipa | tee build/logs/sha256.txt
+          {
+            echo "SideStore commit: $(git rev-parse HEAD)"
+            echo "SideSign commit:  $(git -C Dependencies/SideSign rev-parse HEAD)"
+            echo "minimuxer commit: $(git -C Dependencies/minimuxer rev-parse HEAD)"
+            xcodebuild -version
+          } | tee build/logs/build-info.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SideStore-fix20970-${{ env.MARKETING_VERSION }}.ipa
+          path: SideStore.ipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: build-logs-fix20970-${{ github.run_number }}
+          path: build/logs/
+          if-no-files-found: ignore
