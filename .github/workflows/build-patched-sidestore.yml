@@ -6,6 +6,15 @@ name: Build patched SideStore IPA (-20970)
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "Standard GitHub-hosted macOS runner label"
+        type: choice
+        default: macos-26
+        options:
+          - macos-26
+          - macos-15
+          - xcode-27
 
 permissions:
   contents: read
@@ -21,7 +30,7 @@ env:
 jobs:
   build:
     name: Build SideStore IPA (SideSign 963bb45)
-    runs-on: xcode-27          # same label as official nightly/alpha/stable workflows
+    runs-on: ${{ inputs.runner }}     # standard GitHub-hosted macOS labels only (free for public repos)
     timeout-minutes: 90
 
     steps:
@@ -58,9 +67,17 @@ jobs:
           echo "MARKETING_VERSION=$NORMALIZED_VERSION" | tee -a $GITHUB_ENV
 
       - name: Setup Xcode
-        uses: maxim-lobanov/setup-xcode@v1.7.0
-        with:
-          xcode-version: "27.2"
+        run: |
+          echo "Runner image: ${ImageOS:-?} ${ImageVersion:-?}"
+          ls -d /Applications/Xcode*.app
+          if [ -d /Applications/Xcode_27.2.app ]; then
+            sudo xcode-select -s /Applications/Xcode_27.2.app
+          else
+            LATEST27=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1 || true)
+            if [ -n "$LATEST27" ]; then sudo xcode-select -s "$LATEST27"; fi
+          fi
+          xcode-select -p
+          xcodebuild -version
 
       - name: Build
         run: |
