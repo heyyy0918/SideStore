@@ -6,6 +6,6 @@
     branch = develop
 [submodule "Dependencies/SideSign"]
 	path = Dependencies/SideSign
-	url = https://github.com/SideStore/SideSign
-	branch = main
+	url = https://github.com/heyyy0918/SideSign.git
+	branch = fix-20970-pr17-srl
 

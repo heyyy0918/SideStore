@@ -1,7 +1,7 @@
 name: Build patched SideStore IPA (-20970)
 
 # Manual-only build of standalone SideStore.ipa with SideSign pinned to
-# 963bb456041407535948aed989185cce8c129073 (SideSign PR #15).
+# 91653fe0b7e1a5f5fe9da6bb3c8db7c8b6ebe555 (SideSign PR #17 + serial/identity adjustment).
 # No secrets are used. Nothing is published to releases or other repos.
 
 on:
@@ -10,7 +10,7 @@ on:
       runner:
         description: "Standard GitHub-hosted macOS runner label"
         type: choice
-        default: macos-26
+        default: macos-26-intel
         options:
           - macos-26
           - macos-15
@@ -26,12 +26,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SIDESIGN_PATCH_SHA: 963bb456041407535948aed989185cce8c129073
+  SIDESIGN_PATCH_SHA: 91653fe0b7e1a5f5fe9da6bb3c8db7c8b6ebe555
   SIDESIGN_BASE_SHA: 752d1ef602aa792a432ffa1e71646dc1ecf7363c
 
 jobs:
   build:
-    name: Build SideStore IPA (SideSign 963bb45)
+    name: Build SideStore IPA (SideSign 91653fe, fix20970 v2)
     runs-on: ${{ inputs.runner }}     # standard GitHub-hosted macOS labels only (free for public repos)
     timeout-minutes: 90
 
@@ -63,7 +63,7 @@ jobs:
           MARKETING_VERSION=$(python3 scripts/ci/workflow.py get-marketing-version)
           SHORT_COMMIT=$(python3 scripts/ci/workflow.py commit-id)
           NORMALIZED_VERSION=$(python3 scripts/ci/workflow.py compute-normalized \
-              "$MARKETING_VERSION" "$BUILD_NUM" "$SHORT_COMMIT")-sidesign963bb45
+              "$MARKETING_VERSION" "$BUILD_NUM" "$SHORT_COMMIT")-fix20970v2
           python3 scripts/ci/workflow.py set-marketing-version "$NORMALIZED_VERSION"
           echo "SHORT_COMMIT=$SHORT_COMMIT" | tee -a $GITHUB_ENV
           echo "MARKETING_VERSION=$NORMALIZED_VERSION" | tee -a $GITHUB_ENV
@@ -103,11 +103,18 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
           codesign -d --entitlements :- "$APP" 2>/dev/null | tee build/logs/entitlements.plist || true
           # Confirm the patched header names are compiled into the binary
-          if grep -a -q "X-Apple-I-Client-Bundle-Id" "$APP/SideStore" && grep -a -q "X-Apple-Client-App-Name" "$APP/SideStore"; then
-            echo "Patched header names found in SideStore binary"
+          for needle in "X-Apple-I-Client-Bundle-Id" "X-Apple-Client-App-Name" "C02000010000" "com.SideStore.SideStore"; do
+            if grep -a -q "$needle" "$APP/SideStore"; then
+              echo "Found in SideStore binary: $needle"
+            else
+              echo "::error::Not found in SideStore binary: $needle"
+              exit 1
+            fi
+          done
+          if grep -a -q "C02000000000" "$APP/SideStore"; then
+            echo "::warning::Old serial C02000000000 string still present in binary"
           else
-            echo "::error::Patched header names not found in SideStore binary"
-            exit 1
+            echo "Old serial C02000000000 not present in binary"
           fi
           shasum -a 256 SideStore.ipa | tee build/logs/sha256.txt
           {
@@ -119,13 +126,13 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: SideStore-fix20970-${{ env.MARKETING_VERSION }}.ipa
+          name: SideStore-fix20970v2-${{ env.MARKETING_VERSION }}.ipa
           path: SideStore.ipa
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: build-logs-fix20970-${{ github.run_number }}
+          name: build-logs-fix20970v2-${{ github.run_number }}
           path: build/logs/
           if-no-files-found: ignore
